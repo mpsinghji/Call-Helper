@@ -1,2 +1,1 @@
-# SHA-256 checksum for CallHelper-v1.4.8.apk
-# Pending official CI build artifact verification
+2762a45a495c3b855872a212ecf925ffb6e14e5ec86608973f1205f37338cc4b  CallHelper-v1.4.8.apk
