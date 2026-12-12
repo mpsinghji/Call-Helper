@@ -24,6 +24,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -50,6 +51,7 @@ class VoipAnnouncementService : Service() {
     @Volatile
     private var isAnnouncing = false
     private val isStopping = AtomicBoolean(false)
+    private val cancelledExternally = AtomicBoolean(false)
 
     @Volatile
     private var currentSessionId: Long = 0L
@@ -71,6 +73,9 @@ class VoipAnnouncementService : Service() {
             val reqKey = intent.getStringExtra(EXTRA_NOTIFICATION_KEY)
             Log.d(TAG, "ACTION_STOP_ANNOUNCEMENT received: reqSession=$reqSessionId, reqKey=$reqKey (currentSession=$currentSessionId)")
             cancelIfMatches(reqSessionId, reqKey)
+            if (!isAnnouncing) {
+                stopSelfSafely()
+            }
             return START_NOT_STICKY
         }
 
@@ -90,16 +95,26 @@ class VoipAnnouncementService : Service() {
                 return START_NOT_STICKY
             } else {
                 Log.i(TAG, "Cancelling previous announcement (session=$currentSessionId) for new session $sessionId")
-                cancelAnnouncementInternal()
+                cancelAnnouncementInternal(preserveSystemAudioMode = true)
             }
         }
 
         isStopping.set(false)
+        cancelledExternally.set(false)
         currentSessionId = sessionId
         currentNotificationKey = notificationKey
-        isAnnouncing = true
 
         startForegroundCompat()
+
+        if ((sessionId != 0L && sessionId in cancelledSessionIds) ||
+            (notificationKey != null && notificationKey in cancelledNotificationKeys)
+        ) {
+            Log.i(TAG, "Aborting VoIP announcement already cancelled pre-start (session=$sessionId, key=$notificationKey)")
+            stopSelfSafely()
+            return START_NOT_STICKY
+        }
+
+        isAnnouncing = true
 
         announceJob = scope.launch {
             try {
@@ -125,18 +140,19 @@ class VoipAnnouncementService : Service() {
 
         if (shouldCancel) {
             Log.i(TAG, "Cancelling VoIP announcement for session=$sessionId, key=$notificationKey")
-            cancelAnnouncementInternal()
+            cancelledExternally.set(true)
+            cancelAnnouncementInternal(preserveSystemAudioMode = true)
             stopSelfSafely()
         }
     }
 
-    private fun cancelAnnouncementInternal() {
+    private fun cancelAnnouncementInternal(preserveSystemAudioMode: Boolean = true) {
         val sid = currentSessionId
         announcer.cancelAnnouncement(sid)
         announcer.stopSpeaking()
         announceJob?.cancel()
         announceJob = null
-        audioRouter.cleanupAudio()
+        audioRouter.cleanupAudio(preserveSystemAudioMode = preserveSystemAudioMode)
     }
 
     /**
@@ -208,11 +224,11 @@ class VoipAnnouncementService : Service() {
                 }
             }
         } finally {
-            // Restore audio mode + abandon focus then disconnect SCO
-            // so VoIP app can handle its own ringtone routing
-            audioRouter.finishAnnouncement()
-            audioRouter.disconnectBluetoothAudio()
-            Log.d(TAG, "Audio mode restored, SCO disconnected — VoIP app can now handle ringtone routing")
+            // Preserve active call audio mode if cancelled externally (e.g. instant VoIP pickup)
+            val preserveMode = cancelledExternally.get() || announcer.isSessionCancelled(sessionId)
+            audioRouter.finishAnnouncement(preserveSystemAudioMode = preserveMode)
+            audioRouter.disconnectBluetoothAudio(preserveActiveCallSco = preserveMode)
+            Log.d(TAG, "Audio cleanup finished (preserveMode=$preserveMode)")
         }
     }
 
@@ -222,7 +238,7 @@ class VoipAnnouncementService : Service() {
         announceJob?.cancel()
         announcer.cancelAnnouncement(sid)
         announcer.stopSpeaking()
-        audioRouter.cleanupAudio()
+        audioRouter.cleanupAudio(preserveSystemAudioMode = cancelledExternally.get())
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -234,7 +250,7 @@ class VoipAnnouncementService : Service() {
         announcer.cancelAnnouncement(sid)
         announcer.stopSpeaking()
         announcer.shutdown()
-        audioRouter.cleanupAudio()
+        audioRouter.cleanupAudio(preserveSystemAudioMode = cancelledExternally.get())
         scope.cancel()
         super.onDestroy()
     }
@@ -288,6 +304,19 @@ class VoipAnnouncementService : Service() {
         var activeInstance: VoipAnnouncementService? = null
             private set
 
+        private val cancelledSessionIds = ConcurrentHashMap.newKeySet<Long>()
+        private val cancelledNotificationKeys = ConcurrentHashMap.newKeySet<String>()
+
+        internal fun isPreStartCancelled(sessionId: Long, notificationKey: String?): Boolean {
+            return (sessionId != 0L && sessionId in cancelledSessionIds) ||
+                (notificationKey != null && notificationKey in cancelledNotificationKeys)
+        }
+
+        internal fun clearPreStartCancellations() {
+            cancelledSessionIds.clear()
+            cancelledNotificationKeys.clear()
+        }
+
         /**
          * Start the service to announce a VoIP call.
          *
@@ -299,6 +328,9 @@ class VoipAnnouncementService : Service() {
             sessionId: Long = 0L,
             notificationKey: String? = null
         ) {
+            if (sessionId != 0L) cancelledSessionIds.remove(sessionId)
+            if (notificationKey != null) cancelledNotificationKeys.remove(notificationKey)
+
             val intent = Intent(context, VoipAnnouncementService::class.java).apply {
                 putExtra(EXTRA_ANNOUNCEMENT_TEXT, text)
                 putExtra(EXTRA_SESSION_ID, sessionId)
@@ -316,16 +348,21 @@ class VoipAnnouncementService : Service() {
             sessionId: Long? = null,
             notificationKey: String? = null
         ) {
+            if (sessionId != null && sessionId != 0L) cancelledSessionIds.add(sessionId)
+            if (notificationKey != null) cancelledNotificationKeys.add(notificationKey)
+
             // 1. Direct in-process fast path for 0ms immediate cancellation
             activeInstance?.cancelIfMatches(sessionId, notificationKey)
 
-            // 2. Service intent path to ensure Android service lifecycle is updated
-            val intent = Intent(context, VoipAnnouncementService::class.java).apply {
-                action = ACTION_STOP_ANNOUNCEMENT
-                if (sessionId != null) putExtra(EXTRA_SESSION_ID, sessionId)
-                if (notificationKey != null) putExtra(EXTRA_NOTIFICATION_KEY, notificationKey)
+            // 2. Service intent path only when an instance may exist
+            if (activeInstance != null) {
+                val intent = Intent(context, VoipAnnouncementService::class.java).apply {
+                    action = ACTION_STOP_ANNOUNCEMENT
+                    if (sessionId != null) putExtra(EXTRA_SESSION_ID, sessionId)
+                    if (notificationKey != null) putExtra(EXTRA_NOTIFICATION_KEY, notificationKey)
+                }
+                runCatching { context.startService(intent) }
             }
-            runCatching { context.startService(intent) }
         }
     }
 }

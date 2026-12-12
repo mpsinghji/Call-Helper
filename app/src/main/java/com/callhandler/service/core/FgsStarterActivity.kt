@@ -28,6 +28,18 @@ class FgsStarterActivity : Activity() {
         val serviceAction = intent.getStringExtra(EXTRA_SERVICE_ACTION)
         val number = intent.getStringExtra(EXTRA_NUMBER)
         val identitySource = intent.getStringExtra(EXTRA_IDENTITY_SOURCE)
+        val ringGeneration = intent.getLongExtra(EXTRA_RING_GENERATION, 0L)
+
+        if (serviceAction == CallHandlerService.ACTION_RINGING &&
+            (CallSessionGuard.isGenerationTerminated(ringGeneration) ||
+                !CallSessionGuard.isSystemPhoneRinging(this))
+        ) {
+            Log.i(TAG, "Skipping stale RINGING FGS launch (gen=$ringGeneration; call already answered/ended)")
+            finish()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+            return
+        }
 
         if (serviceAction != null) {
             val serviceIntent = Intent(this, CallHandlerService::class.java).apply {
@@ -37,6 +49,9 @@ class FgsStarterActivity : Activity() {
                 }
                 if (identitySource != null) {
                     putExtra(CallHandlerService.EXTRA_IDENTITY_SOURCE, identitySource)
+                }
+                if (ringGeneration > 0L) {
+                    putExtra(CallHandlerService.EXTRA_RING_GENERATION, ringGeneration)
                 }
             }
 
@@ -60,6 +75,7 @@ class FgsStarterActivity : Activity() {
         private const val EXTRA_SERVICE_ACTION = "extra_service_action"
         private const val EXTRA_NUMBER = "extra_number"
         private const val EXTRA_IDENTITY_SOURCE = "extra_identity_source"
+        private const val EXTRA_RING_GENERATION = "extra_ring_generation"
 
         /**
          * Creates an intent to launch this trampoline activity, which will
@@ -69,7 +85,8 @@ class FgsStarterActivity : Activity() {
             context: Context,
             serviceAction: String,
             number: String? = null,
-            identitySource: String? = null
+            identitySource: String? = null,
+            ringGeneration: Long = 0L
         ): Intent = Intent(context, FgsStarterActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -83,6 +100,9 @@ class FgsStarterActivity : Activity() {
             }
             if (identitySource != null) {
                 putExtra(EXTRA_IDENTITY_SOURCE, identitySource)
+            }
+            if (ringGeneration > 0L) {
+                putExtra(EXTRA_RING_GENERATION, ringGeneration)
             }
         }
     }

@@ -7,7 +7,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
@@ -75,6 +77,8 @@ class CallHandlerService : Service() {
     @Volatile
     private var currentSessionId: Long = 0L
 
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
     @Suppress("DEPRECATION")
     private var phoneStateListener: PhoneStateListener? = null
 
@@ -109,8 +113,18 @@ class CallHandlerService : Service() {
                 val number = intent.getStringExtra(EXTRA_NUMBER)
                 val source = intent.getStringExtra(EXTRA_IDENTITY_SOURCE)
                     ?: "PHONE_STATE"
-                Log.d(TAG, "ACTION_RINGING received: numberPresent=${!number.isNullOrBlank()} (source=$source)")
+                val ringGen = intent.getLongExtra(EXTRA_RING_GENERATION, 0L)
+                Log.d(TAG, "ACTION_RINGING received: numberPresent=${!number.isNullOrBlank()} (source=$source, gen=$ringGen)")
                 startForegroundCompat()
+
+                if (CallSessionGuard.isGenerationTerminated(ringGen) ||
+                    !CallSessionGuard.isSystemPhoneRinging(this)
+                ) {
+                    Log.i(TAG, "Ignoring stale ACTION_RINGING (gen=$ringGen; call already answered/ended)")
+                    stopSelfSafely()
+                    return START_NOT_STICKY
+                }
+
                 Log.d(TAG, "FGS started, now showing overlay...")
                 showStatusOverlay()
                 Log.d(TAG, "Overlay show attempted, now processing ringing...")
@@ -120,11 +134,17 @@ class CallHandlerService : Service() {
             ACTION_ANSWERED -> {
                 Log.d(TAG, "ACTION_ANSWERED received")
                 onCallAnswered()
+                if (stateMachine.current == CallState.IDLE) {
+                    stopSelfSafely()
+                }
             }
             
             ACTION_ENDED -> {
                 Log.d(TAG, "ACTION_ENDED received")
                 onCallEnded()
+                if (stateMachine.current == CallState.IDLE) {
+                    stopSelfSafely()
+                }
             }
 
             ACTION_TRUECALLER_UPDATE -> {
@@ -139,11 +159,43 @@ class CallHandlerService : Service() {
         return START_NOT_STICKY
     }
 
+    fun isCurrentlyRinging(): Boolean = stateMachine.isRinging
+
+    fun deliverIncomingNumber(number: String, source: String) {
+        if (number.isBlank()) return
+        scope.launch(Dispatchers.IO) {
+            identityManager.onIncomingNumber(number, source)
+        }
+    }
+
+    fun onCallAnsweredFast() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            onCallAnswered()
+        } else {
+            mainHandler.post { onCallAnswered() }
+        }
+    }
+
+    fun onCallEndedFast() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            onCallEnded()
+        } else {
+            mainHandler.post { onCallEnded() }
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     // ---------------------------------------------------------------- ringing
 
     private fun onRinging(number: String?, source: String) {
+        if (!CallSessionGuard.isSystemPhoneRinging(this)) {
+            Log.i(TAG, "onRinging aborted — system phone state is no longer RINGING (source=$source)")
+            if (!stateMachine.isRinging) {
+                stopSelfSafely()
+            }
+            return
+        }
         Log.d(TAG, "onRinging: source=$source, numberPresent=${!number.isNullOrBlank()}")
         CallDebugTracker.onCallDetected(number, source)
         currentSessionId = CallDebugTracker.activeSession.value?.id ?: 0L
@@ -344,8 +396,8 @@ class CallHandlerService : Service() {
                 }
             }
         } finally {
-            // Restore audio mode + abandon focus (volume stays for the call)
-            audioRouter.finishAnnouncement()
+            // Restore audio mode + abandon focus ONLY if still ringing (never overwrite MODE_IN_CALL)
+            audioRouter.finishAnnouncement(preserveSystemAudioMode = !stateMachine.isRinging)
         }
     }
 
@@ -399,13 +451,14 @@ class CallHandlerService : Service() {
 
     private fun onCallAnswered() {
         if (!stateMachine.transitionTo(CallState.ANSWERED)) return
+        CallSessionGuard.onTerminalCallState()
         CallDebugTracker.recordActiveCallState()
 
         // Hold VOICE_CALL volume through Android's SCO re-initialization.
         // Android recreates the BT HFP link for the real call at a variable,
         // OEM-dependent time and applies its own volume (~50%). Fixed delays
         // lose the race; the hold re-applies the slider value reactively
-        // (focus/mode/poll) until the OS stops interfering, then self-stops.
+        // (mode/poll) until the OS stops interfering, then self-stops.
         // Detached Handler-based so it survives stopSession() right below.
         val volumePct = settings.announcementVolumePct
         if (volumePct > 0 && audioRouter.isBluetoothAudioConnected()) {
@@ -415,14 +468,11 @@ class CallHandlerService : Service() {
                 "(pct=$volumePct, bt=${audioRouter.isBluetoothAudioConnected()})")
         }
 
-        if (speakerRequested) {
-            scope.launch {
-                delay(500)
-                audioRouter.requestSpeakerphoneOnAnswer()
-            }
+        val shouldEnableSpeaker = speakerRequested
+        stopSession(preserveSystemAudioMode = true)
+        if (shouldEnableSpeaker) {
+            audioRouter.scheduleSpeakerphoneOnAnswer(500L)
         }
-
-        stopSession()
         stopSelfSafely()
     }
 
@@ -432,11 +482,12 @@ class CallHandlerService : Service() {
         announcer.cancelAnnouncement(sid)
         announcer.stopSpeaking()
         sessionJob?.cancel()
-        audioRouter.cleanupAudio()
+        audioRouter.cleanupAudio(preserveSystemAudioMode = true)
     }
 
     fun onCallEnded() {
         Log.d(TAG, "onCallEnded: state=${stateMachine.current}, session=$currentSessionId")
+        CallSessionGuard.onTerminalCallState()
         val sid = currentSessionId
         announcer.cancelAnnouncement(sid)
         announcer.stopSpeaking()
@@ -445,11 +496,11 @@ class CallHandlerService : Service() {
         if (stateMachine.current == CallState.IDLE) return
         stateMachine.transitionTo(CallState.ENDED)
         audioRouter.stopCallVolumeHold()
-        stopSession()
+        stopSession(preserveSystemAudioMode = true)
         stopSelfSafely()
     }
 
-    private fun stopSession() {
+    private fun stopSession(preserveSystemAudioMode: Boolean = false) {
         val sid = currentSessionId
         sessionJob?.cancel()
         sessionJob = null
@@ -462,7 +513,7 @@ class CallHandlerService : Service() {
         announcer.stopSpeaking()
         voiceCommands.stopListening()
         hideStatusOverlay()
-        audioRouter.cleanupAudio()
+        audioRouter.cleanupAudio(preserveSystemAudioMode = preserveSystemAudioMode)
         identityManager.reset()
         currentIdentity = CallerIdentity.unknown(null)
         speakerRequested = false
@@ -701,7 +752,9 @@ class CallHandlerService : Service() {
                     TelephonyManager.CALL_STATE_OFFHOOK -> {
                         initialCallbackIgnored = true
                         Log.d(TAG, "PhoneStateListener: OFFHOOK")
+                        CallSessionGuard.onTerminalCallState()
                         CallDebugTracker.recordActiveCallState()
+                        onCallAnswered()
                     }
                     TelephonyManager.CALL_STATE_IDLE -> {
                         if (!initialCallbackIgnored) {
@@ -710,6 +763,7 @@ class CallHandlerService : Service() {
                             return
                         }
                         Log.d(TAG, "PhoneStateListener: IDLE")
+                        CallSessionGuard.onTerminalCallState()
                         onCallEnded()
                     }
                 }
@@ -743,6 +797,7 @@ class CallHandlerService : Service() {
 
         const val EXTRA_NUMBER = "extra_number"
         const val EXTRA_IDENTITY_SOURCE = "extra_identity_source"
+        const val EXTRA_RING_GENERATION = "extra_ring_generation"
 
         const val IDENTITY_SOURCE_PHONE_STATE = "PHONE_STATE"
         const val EXTRA_CALLER_NAME = "extra_caller_name"
