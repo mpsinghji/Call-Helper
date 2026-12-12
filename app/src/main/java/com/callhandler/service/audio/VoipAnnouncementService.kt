@@ -194,7 +194,8 @@ class VoipAnnouncementService : Service() {
 
         try {
             val shouldPlay = audioRouter.prepareForAnnouncement(
-                settings.announcementVolumePct
+                sliderPct = settings.announcementVolumePct,
+                keepCallVolume = settings.keepCallVolumeEnabled
             )
             if (!shouldPlay) {
                 Log.d(TAG, "Announcement volume is 0% — skipping VoIP TTS")

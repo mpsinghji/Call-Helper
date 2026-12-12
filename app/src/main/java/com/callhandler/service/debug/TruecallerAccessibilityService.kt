@@ -97,7 +97,7 @@ class TruecallerAccessibilityService : AccessibilityService() {
 
         // Debounce: Suppress duplicate events for the same caller within DEBOUNCE_WINDOW_MS
         if (announcement == lastParsedAnnouncement && (now - lastParsedTimestamp < DEBOUNCE_WINDOW_MS)) {
-            Log.d(TAG, "Suppressed duplicate Truecaller caller-ID: '$announcement'")
+            Log.d(TAG, "Suppressed duplicate Truecaller caller-ID: '${LogRedactor.maskName(announcement)}'")
             return
         }
 
@@ -106,7 +106,7 @@ class TruecallerAccessibilityService : AccessibilityService() {
 
         _lastParsedCallerInfo.value = info
         log("CALLER_ID", "TRUECALLER OVERLAY MATCH -> $announcement")
-        Log.i(TAG, "Parsed Truecaller info: $announcement")
+        Log.i(TAG, "Parsed Truecaller info: ${LogRedactor.maskName(announcement)}")
 
         // Notify active CallDebugTracker timeline (always — for diagnostic/Developer Details)
         CallDebugTracker.onTruecallerResult(info.phoneNumber, announcement, info.spamStatus)
@@ -115,7 +115,11 @@ class TruecallerAccessibilityService : AccessibilityService() {
         // Do NOT forward to CallHandlerService or invoke the callback — that would
         // contaminate CallerIdentityManager's state for the next GSM call.
         if (!CallDebugTracker.hasActiveGsmCall()) {
-            Log.d(TAG, "No active GSM call — Truecaller observation is diagnostic only: '$announcement' (number=${info.phoneNumber})")
+            Log.d(
+                TAG,
+                "No active GSM call — diagnostic only: '${LogRedactor.maskName(announcement)}' " +
+                    "(number=${LogRedactor.maskPhone(info.phoneNumber)})"
+            )
             log("CALLER_ID", "TRUECALLER DIAGNOSTIC ONLY (no active GSM call): $announcement (number=${info.phoneNumber ?: "Unknown"})")
             return
         }
@@ -123,7 +127,12 @@ class TruecallerAccessibilityService : AccessibilityService() {
         // Notify active listener or service (only when an active GSM call exists)
         onCallerInfoDetected?.invoke(info)
 
-        // Forward to CallHandlerService if running
+        // Forward to CallHandlerService (fast in-process path first)
+        val active = CallHandlerService.activeInstance
+        if (active != null && active.isCurrentlyRinging()) {
+            active.deliverTruecallerUpdate(announcement, info.spamStatus, info.phoneNumber)
+            return
+        }
         runCatching {
             val intent = Intent(this, CallHandlerService::class.java).apply {
                 action = CallHandlerService.ACTION_TRUECALLER_UPDATE

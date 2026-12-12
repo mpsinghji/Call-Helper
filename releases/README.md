@@ -7,6 +7,10 @@ This directory contains versioned documentation, build details, and cryptographi
 ```text
 releases/
 ├── README.md
+├── v1.4.8/
+│   ├── CHANGELOG.md
+│   ├── BUILD_INFO.md
+│   └── SHA256SUMS.txt
 ├── v1.4.7/
 │   ├── CHANGELOG.md
 │   ├── BUILD_INFO.md
@@ -28,13 +32,14 @@ releases/
 ## Official Downloads
 
 Official signed release APKs are hosted on GitHub Releases:
-- [Latest Release (v1.4.7)](https://github.com/mpsinghji/Call-Helper/releases/tag/v1.4.7)
+- [Latest Release (v1.4.8)](https://github.com/mpsinghji/Call-Helper/releases/tag/v1.4.8)
 - [All Releases](https://github.com/mpsinghji/Call-Helper/releases)
 
 ## Release History
 
 | Version | VersionCode | Release Date | Highlights | Download |
 |---------|-------------|--------------|------------|----------|
+| **v1.4.8** | 15 | 2026-12-12 | Non-destructive Silent restore, BLE Audio, repeat-gap voice commands, SHA-256/cert updater verification, optional CallScreeningService, 0 lint errors, R8 enabled | [CallHelper-v1.4.8.apk](https://github.com/mpsinghji/Call-Helper/releases/download/v1.4.8/CallHelper-v1.4.8.apk) |
 | **v1.4.7** | 14 | 2026-12-12 | Fixed instant-answer audio mode overwrite (`MODE_RINGTONE` over `MODE_IN_CALL`), ring-answer race guard, and VoIP pre-start cancellation | [CallHelper-v1.4.7.apk](https://github.com/mpsinghji/Call-Helper/releases/download/v1.4.7/CallHelper-v1.4.7.apk) |
 | **v1.4.6** | 13 | 2026-11-20 | In-app update check resilience fix: rate limit fallback to web redirect, ETag caching, retry UX | [CallHelper-v1.4.6.apk](https://github.com/mpsinghji/Call-Helper/releases/download/v1.4.6/CallHelper-v1.4.6.apk) |
 | **v1.4.5** | 12 | 2026-11-20 | Renamed accessibility service label to "Caller Identification Service" (clean, non-branded system label) | [CallHelper-v1.4.5.apk](https://github.com/mpsinghji/Call-Helper/releases/download/v1.4.5/CallHelper-v1.4.5.apk) |

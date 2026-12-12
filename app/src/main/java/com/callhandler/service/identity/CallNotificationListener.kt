@@ -9,6 +9,7 @@ import com.callhandler.service.audio.VoipAnnouncementService
 import com.callhandler.service.core.CallHandlerService
 import com.callhandler.service.debug.CallDebugTracker
 import com.callhandler.service.settings.SettingsManager
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Listens for:
@@ -23,9 +24,8 @@ class CallNotificationListener : NotificationListenerService() {
     /**
      * Tracks recently announced VoIP calls to avoid duplicate announcements
      * for the same notification being re-posted.
-     * Key = "${packageName}:${notification_key}", expires naturally on removal.
      */
-    private val announcedVoipCalls = mutableSetOf<String>()
+    private val announcedVoipCalls = ConcurrentHashMap.newKeySet<String>()
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         // 1. Check for VoIP incoming call
@@ -132,6 +132,12 @@ class CallNotificationListener : NotificationListenerService() {
 
         // Try to extract a phone number from the notification text for cross-call validation
         val phoneNumber = extractPhoneNumberFromText(title) ?: extractPhoneNumberFromText(text)
+
+        val active = CallHandlerService.activeInstance
+        if (active != null && active.isCurrentlyRinging()) {
+            active.deliverTruecallerUpdate(callerName, com.callhandler.service.core.SpamStatus.UNKNOWN, phoneNumber)
+            return
+        }
 
         runCatching {
             startService(

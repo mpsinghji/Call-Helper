@@ -66,6 +66,12 @@
             app:min="0"
             app:showSeekBarValue="true" />
 
+        <SwitchPreferenceCompat
+            android:key="pref_keep_call_volume_enabled"
+            android:title="@string/pref_keep_call_volume_title"
+            android:summary="@string/pref_keep_call_volume_summary"
+            android:defaultValue="true" />
+
     </PreferenceCategory>
 
     <PreferenceCategory android:title="@string/pref_cat_updates">

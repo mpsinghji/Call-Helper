@@ -1,5 +1,9 @@
 package com.callhandler.service.update
 
+import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -7,18 +11,23 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.mockito.Mockito
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.nio.file.Files
+import java.security.MessageDigest
 
 class UpdateManagerTest {
 
     private val originalFactory = UpdateManager.connectionFactory
+    private val originalDispatcher = UpdateManager.mainDispatcher
 
     @Before
     fun setUp() {
@@ -28,6 +37,7 @@ class UpdateManagerTest {
     @After
     fun tearDown() {
         UpdateManager.connectionFactory = originalFactory
+        UpdateManager.mainDispatcher = originalDispatcher
         UpdateManager.resetCache()
     }
 
@@ -353,5 +363,124 @@ class UpdateManagerTest {
         assertFalse(UpdateManager.isNewerVersion("v1.4.0", "1.4.0"))
         assertFalse(UpdateManager.isNewerVersion("1.3.9", "1.4.0"))
         assertFalse(UpdateManager.isNewerVersion("1.0.0", "2.0.0"))
+    }
+
+    @Test
+    fun test_parseSha256FromSums_and_computeFileSha256() {
+        val sampleBytes = "callhelper-apk-bytes".toByteArray(Charsets.UTF_8)
+        val expectedHash = MessageDigest.getInstance("SHA-256")
+            .digest(sampleBytes)
+            .joinToString("") { "%02x".format(it) }
+
+        val sums = """
+            deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef  other.txt
+            $expectedHash  CallHelper-v1.4.7.apk
+        """.trimIndent()
+
+        assertEquals(expectedHash, UpdateManager.parseSha256FromSums(sums, "CallHelper-v1.4.7.apk"))
+        assertNull(UpdateManager.parseSha256FromSums(sums, "missing.apk"))
+
+        val tempDir = Files.createTempDirectory("uh_sha").toFile()
+        try {
+            val f = File(tempDir, "CallHelper-v1.4.7.apk").apply { writeBytes(sampleBytes) }
+            assertEquals(expectedHash, UpdateManager.computeFileSha256(f))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun test_downloadApk_rejectsHttpErrorAndShaMismatch_acceptsMatchingSha() = runBlocking {
+        UpdateManager.mainDispatcher = Dispatchers.Unconfined
+        val tempCache = Files.createTempDirectory("uh_cache").toFile()
+        val mockCtx = Mockito.mock(Context::class.java)
+        Mockito.`when`(mockCtx.cacheDir).thenReturn(tempCache)
+
+        try {
+            val payload = "dummy-apk-payload".toByteArray(Charsets.UTF_8)
+            val goodHash = MessageDigest.getInstance("SHA-256")
+                .digest(payload)
+                .joinToString("") { "%02x".format(it) }
+            val badHash = "0".repeat(64)
+
+            // 1. Non-200 HTTP status fails cleanly
+            UpdateManager.connectionFactory = UpdateManager.HttpConnectionFactory {
+                Mockito.mock(HttpURLConnection::class.java).apply {
+                    Mockito.`when`(responseCode).thenReturn(404)
+                }
+            }
+            val failHttp = UpdateManager.downloadApk(
+                context = mockCtx,
+                downloadUrl = "https://example.com/app.apk",
+                targetFileName = "CallHelper-v1.4.7.apk",
+                verifyPackageAndSignature = false
+            ) { _, _, _ -> }
+            assertTrue(failHttp.isFailure)
+
+            // 2. SHA-256 mismatch rejects download and cleans up temp file
+            UpdateManager.connectionFactory = UpdateManager.HttpConnectionFactory { url ->
+                Mockito.mock(HttpURLConnection::class.java).apply {
+                    Mockito.`when`(responseCode).thenReturn(200)
+                    if (url.toString().endsWith("SHA256SUMS.txt")) {
+                        Mockito.`when`(inputStream).thenReturn(
+                            ByteArrayInputStream("$badHash  CallHelper-v1.4.7.apk\n".toByteArray())
+                        )
+                    } else {
+                        Mockito.`when`(contentLengthLong).thenReturn(payload.size.toLong())
+                        Mockito.`when`(inputStream).thenReturn(ByteArrayInputStream(payload))
+                    }
+                }
+            }
+            val failSha = UpdateManager.downloadApk(
+                context = mockCtx,
+                downloadUrl = "https://example.com/CallHelper-v1.4.7.apk",
+                targetFileName = "CallHelper-v1.4.7.apk",
+                expectedChecksumUrl = "https://example.com/SHA256SUMS.txt",
+                verifyPackageAndSignature = false
+            ) { _, _, _ -> }
+            assertTrue(failSha.isFailure)
+            assertFalse(File(File(tempCache, "updates"), "CallHelper-v1.4.7.apk").exists())
+
+            // 3. Matching SHA-256 succeeds
+            UpdateManager.connectionFactory = UpdateManager.HttpConnectionFactory { url ->
+                Mockito.mock(HttpURLConnection::class.java).apply {
+                    Mockito.`when`(responseCode).thenReturn(200)
+                    if (url.toString().endsWith("SHA256SUMS.txt")) {
+                        Mockito.`when`(inputStream).thenReturn(
+                            ByteArrayInputStream("$goodHash  CallHelper-v1.4.7.apk\n".toByteArray())
+                        )
+                    } else {
+                        Mockito.`when`(contentLengthLong).thenReturn(payload.size.toLong())
+                        Mockito.`when`(inputStream).thenReturn(ByteArrayInputStream(payload))
+                    }
+                }
+            }
+            val ok = UpdateManager.downloadApk(
+                context = mockCtx,
+                downloadUrl = "https://example.com/CallHelper-v1.4.7.apk",
+                targetFileName = "CallHelper-v1.4.7.apk",
+                expectedChecksumUrl = "https://example.com/SHA256SUMS.txt",
+                verifyPackageAndSignature = false
+            ) { _, _, _ -> }
+            assertTrue(ok.isSuccess)
+            assertTrue(ok.getOrThrow().exists())
+        } finally {
+            tempCache.deleteRecursively()
+        }
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun test_verifyDownloadedApk_rejectsMismatchedPackageId() {
+        val mockCtx = Mockito.mock(Context::class.java)
+        val mockPm = Mockito.mock(PackageManager::class.java)
+        Mockito.`when`(mockCtx.packageManager).thenReturn(mockPm)
+
+        val pkgInfo = PackageInfo().apply { packageName = "com.evil.impostor" }
+        Mockito.`when`(mockPm.getPackageArchiveInfo(Mockito.anyString(), Mockito.anyInt())).thenReturn(pkgInfo)
+
+        val result = UpdateManager.verifyDownloadedApk(mockCtx, File("fake.apk"))
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message?.contains("Package ID mismatch") == true)
     }
 }

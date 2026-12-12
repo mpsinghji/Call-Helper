@@ -16,6 +16,7 @@ import com.callhandler.service.core.IdentitySource
 import com.callhandler.service.debug.CallBugDetector
 import com.callhandler.service.debug.CallDebugTracker
 import com.callhandler.service.debug.DebugLogStore
+import com.callhandler.service.debug.LogRedactor
 import com.callhandler.service.debug.TruecallerAccessibilityService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -149,7 +150,7 @@ class CallerIdentityManager(private val context: Context) {
         val name = runCatching { lookupContactBlocking(number) }.getOrNull()
         CallDebugTracker.onContactLookupResult(number, name)
         if (name != null) {
-            Log.d(TAG, "Contacts lookup: MATCH -> $name")
+            Log.d(TAG, "Contacts lookup: MATCH -> ${LogRedactor.maskName(name)}")
             DebugLogStore.log("CALLER_ID", "CONTACT RESULT = $name")
             DebugLogStore.log("CALLER_ID", "SELECTED SOURCE = CONTACT")
             DebugLogStore.log("CALLER_ID", "FINAL ANNOUNCEMENT = $name")
@@ -208,7 +209,11 @@ class CallerIdentityManager(private val context: Context) {
             if (normTc.isNotEmpty() && normGsm.isNotEmpty() &&
                 normTc != normGsm && !normTc.endsWith(normGsm) && !normGsm.endsWith(normTc)
             ) {
-                Log.w(TAG, "TRUECALLER REJECTED: number mismatch current=$currentNumber observed=$truecallerNumber name=$trimmed")
+                Log.w(
+                    TAG,
+                    "TRUECALLER REJECTED: number mismatch current=${LogRedactor.maskPhone(currentNumber)} " +
+                        "observed=${LogRedactor.maskPhone(truecallerNumber)} name=${LogRedactor.maskName(trimmed)}"
+                )
                 DebugLogStore.log("CALLER_ID", "TRUECALLER REJECTED: number mismatch current=$currentNumber, observed=$truecallerNumber, name=$trimmed")
                 CallDebugTracker.onTruecallerResult(truecallerNumber, trimmed, spamStatus)
                 return
@@ -236,7 +241,7 @@ class CallerIdentityManager(private val context: Context) {
         }
 
         lastTruecallerName = trimmed
-        Log.d(TAG, "Resolved from Truecaller: $trimmed (spam=$spamStatus)")
+        Log.d(TAG, "Resolved from Truecaller: ${LogRedactor.maskName(trimmed)} (spam=$spamStatus)")
         DebugLogStore.log("CALLER_ID", "TRUECALLER NAME = $trimmed (spam=$spamStatus)")
         CallDebugTracker.onTruecallerResult(currentNumber, trimmed, spamStatus)
 
@@ -586,7 +591,7 @@ class CallerIdentityManager(private val context: Context) {
 
                 val number = queryLatestIncomingNumberBlocking()
                 if (number != null && currentNumber == null) {
-                    Log.d(TAG, "Call log observer: found number=$number")
+                    Log.d(TAG, "Call log observer: found number=${LogRedactor.maskPhone(number)}")
                     DebugLogStore.log("CALLER_ID", "CALL_LOG_OBSERVER = $number")
                     onIncomingNumber(number, "CALL_LOG_OBSERVER")
                 }
@@ -697,7 +702,7 @@ class CallerIdentityManager(private val context: Context) {
                     // Only use if the call log entry is very recent (within last 10 seconds)
                     val ageMs = System.currentTimeMillis() - date
                     if (ageMs in 0..10000 && !number.isNullOrBlank()) {
-                        Log.d(TAG, "Call log query: found number=$number (age=${ageMs}ms)")
+                        Log.d(TAG, "Call log query: found number=${LogRedactor.maskPhone(number)} (age=${ageMs}ms)")
                         number
                     } else {
                         Log.d(TAG, "Call log query: entry too old (age=${ageMs}ms) or blank")

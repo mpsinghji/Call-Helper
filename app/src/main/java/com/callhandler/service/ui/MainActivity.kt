@@ -136,7 +136,7 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             try {
-                when (val result = UpdateManager.checkForUpdate(currentVersion)) {
+                when (val result = UpdateManager.checkForUpdate(currentVersion, this@MainActivity)) {
                     is UpdateManager.CheckResult.UpToDate -> {
                         spinner.visibility = View.GONE
                         icon.visibility = View.VISIBLE
@@ -189,7 +189,8 @@ class MainActivity : AppCompatActivity() {
                         val downloadResult = UpdateManager.downloadApk(
                             context = this@MainActivity,
                             downloadUrl = result.info.downloadUrl,
-                            targetFileName = result.info.assetName
+                            targetFileName = result.info.assetName,
+                            expectedChecksumUrl = result.info.checksumDownloadUrl
                         ) { percent, bytesRead, totalBytes ->
                             if (percent >= 0) {
                                 progressIndicator.isIndeterminate = false

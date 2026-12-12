@@ -133,6 +133,17 @@ class VoiceCommandManager(
         }
     }
 
+    /** Starts listening if stopped, or resumes if paused. */
+    fun startOrResume(viaBluetooth: Boolean = true) {
+        mainHandler.post {
+            when (state) {
+                State.STOPPED -> startContinuous()
+                State.PAUSED -> resume(viaBluetooth)
+                else -> Log.d(TAG, "startOrResume: already in state $state")
+            }
+        }
+    }
+
     private fun beginListening() {
         sessionId++
         val sid = sessionId
@@ -182,13 +193,13 @@ class VoiceCommandManager(
         mainHandler.postDelayed(restartRunnable, delayMs)
     }
 
-    private fun handlePhrases(phrases: List<String>): Boolean {
+    private fun handlePhrases(phrases: List<String>, isPartial: Boolean = false): Boolean {
         if (state == State.PAUSED || state == State.STOPPED) return false
         if (phrases.isEmpty()) return false
 
-        val command = phrases.firstNotNullOfOrNull { VoiceCommand.fromPhrase(it) }
+        val command = phrases.firstNotNullOfOrNull { VoiceCommand.fromPhrase(it, isPartial) }
             ?: run {
-                onUnrecognizedPhrases(phrases)
+                if (!isPartial) onUnrecognizedPhrases(phrases)
                 return false
             }
 
@@ -316,7 +327,7 @@ class VoiceCommandManager(
                 // Act on partial match immediately; do NOT cancel the
                 // recognizer — let it finish naturally. Debounce prevents
                 // the same command from firing again in onResults.
-                handlePhrases(phrases)
+                handlePhrases(phrases, isPartial = true)
             }
         }
 

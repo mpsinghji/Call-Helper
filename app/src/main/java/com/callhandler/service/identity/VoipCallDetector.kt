@@ -1,6 +1,8 @@
 package com.callhandler.service.identity
 
 import android.app.Notification
+import android.os.Build
+import android.os.Bundle
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import com.callhandler.service.debug.CallDebugTracker
@@ -289,14 +291,14 @@ object VoipCallDetector {
         val actions = notification.actions.orEmpty()
         val hasAnswerAction = actions.any { action ->
             val actionTitle = action.title?.toString().orEmpty().lowercase()
-            action.semanticAction == 1 || // Notification.Action.SEMANTIC_ACTION_ANSWER
+            getActionSemanticAction(action) == 1 || // Notification.Action.SEMANTIC_ACTION_ANSWER
                 actionTitle.contains("answer") ||
                 actionTitle.contains("accept") ||
                 actionTitle.contains("receive")
         }
         val hasHangUpAction = actions.any { action ->
             val actionTitle = action.title?.toString().orEmpty().lowercase()
-            action.semanticAction == 2 || // Notification.Action.SEMANTIC_ACTION_REJECT
+            getActionSemanticAction(action) == 2 || // Notification.Action.SEMANTIC_ACTION_REJECT
                 actionTitle.contains("decline") ||
                 actionTitle.contains("reject") ||
                 actionTitle.contains("end call") ||
@@ -306,8 +308,7 @@ object VoipCallDetector {
         }
 
         // 5. System CallStyle extra checks (API 31+)
-        val callTypeExtra = extras.getInt(Notification.EXTRA_CALL_TYPE, -1)
-            .takeIf { it != -1 } ?: extras.getInt("android.callType", -1)
+        val callTypeExtra = getCallTypeExtra(extras)
         val hasAnswerIntent = extras.containsKey("android.answerIntent")
 
         // 6. Check existing session for this notification key
@@ -449,15 +450,14 @@ object VoipCallDetector {
         val isNonRingingDuration = DURATION_TIMESTAMP_REGEX.matches(text.trim())
 
         // 3. System call type extra (API 31+)
-        val callTypeExtra = extras.getInt(Notification.EXTRA_CALL_TYPE, -1)
-            .takeIf { it != -1 } ?: extras.getInt("android.callType", -1)
+        val callTypeExtra = getCallTypeExtra(extras)
         val isOngoingStyle = callTypeExtra == 3 // CALL_TYPE_ONGOING
 
         // 4. Actions check
         val actions = notification.actions.orEmpty()
         val hasAnswerAction = actions.any { action ->
             val actionTitle = action.title?.toString().orEmpty().lowercase()
-            action.semanticAction == 1 ||
+            getActionSemanticAction(action) == 1 ||
                 actionTitle.contains("answer") ||
                 actionTitle.contains("accept") ||
                 actionTitle.contains("receive")
@@ -639,5 +639,21 @@ object VoipCallDetector {
         if (candidate.isEmpty()) return null
         if (candidate.length > 80) return null
         return candidate
+    }
+
+    private fun getActionSemanticAction(action: Notification.Action): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            action.semanticAction
+        } else {
+            0
+        }
+    }
+
+    private fun getCallTypeExtra(extras: Bundle): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val api34Value = extras.getInt(Notification.EXTRA_CALL_TYPE, -1)
+            if (api34Value != -1) return api34Value
+        }
+        return extras.getInt("android.callType", -1)
     }
 }

@@ -18,6 +18,30 @@ object CallSessionGuard {
     private val currentGeneration = AtomicLong(0L)
     private val terminatedGeneration = AtomicLong(0L)
 
+    @Volatile
+    private var lastScreenedNumber: String? = null
+    @Volatile
+    private var lastScreenedTimestampMs: Long = 0L
+
+    /** Records an incoming call number captured instantaneously by [CallHelperScreeningService]. */
+    fun recordScreenedNumber(number: String, nowMs: Long = System.currentTimeMillis()) {
+        if (number.isBlank()) return
+        lastScreenedNumber = number
+        lastScreenedTimestampMs = nowMs
+    }
+
+    /** Returns and clears a recently screened incoming number if captured within [maxAgeMs]. */
+    fun consumeRecentScreenedNumber(
+        maxAgeMs: Long = SCREENED_NUMBER_TTL_MS,
+        nowMs: Long = System.currentTimeMillis()
+    ): String? {
+        val num = lastScreenedNumber ?: return null
+        val ts = lastScreenedTimestampMs
+        lastScreenedNumber = null
+        lastScreenedTimestampMs = 0L
+        return if (nowMs - ts in 0..maxAgeMs) num else null
+    }
+
     /** Records a new RINGING event and returns its monotonically increasing token. */
     fun onRingingBroadcast(): Long = currentGeneration.incrementAndGet()
 
@@ -60,5 +84,9 @@ object CallSessionGuard {
     fun reset() {
         currentGeneration.set(0L)
         terminatedGeneration.set(0L)
+        lastScreenedNumber = null
+        lastScreenedTimestampMs = 0L
     }
+
+    private const val SCREENED_NUMBER_TTL_MS = 10_000L
 }

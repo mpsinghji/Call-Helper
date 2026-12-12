@@ -51,6 +51,10 @@ class SettingsManager(context: Context) {
     val spamAnnouncementPolicy: SpamAnnouncementPolicy
         get() = SpamAnnouncementPolicy.fromPref(prefs.getString(KEY_SPAM_POLICY, "block"))
 
+    /** Whether announcement volume persists into the answered call. */
+    val keepCallVolumeEnabled: Boolean
+        get() = prefs.getBoolean(KEY_KEEP_CALL_VOLUME, true)
+
     /** Whether automatic update checks on startup are enabled. */
     val checkUpdatesEnabled: Boolean
         get() = prefs.getBoolean(KEY_CHECK_UPDATES, true)
@@ -66,6 +70,7 @@ class SettingsManager(context: Context) {
         const val KEY_REPEAT_ANNOUNCEMENT = "pref_repeat_enabled"
         const val KEY_SPEECH_RATE = "pref_speech_rate_pct"
         const val KEY_ANNOUNCEMENT_VOLUME = "pref_announcement_volume_pct"
+        const val KEY_KEEP_CALL_VOLUME = "pref_keep_call_volume_enabled"
         const val KEY_VOIP_ANNOUNCEMENT = "pref_voip_announcement_enabled"
         const val KEY_SPAM_POLICY = "pref_spam_announcement_policy"
         const val KEY_CHECK_UPDATES = "pref_check_updates_enabled"

@@ -20,8 +20,8 @@ android {
         applicationId = "com.callhandler.service"
         minSdk = 26
         targetSdk = 34
-        versionCode = 14
-        versionName = "1.4.7"
+        versionCode = 15
+        versionName = "1.4.8"
     }
 
     signingConfigs {
@@ -40,7 +40,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             isDebuggable = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -51,6 +52,10 @@ android {
         debug {
             isDebuggable = true
         }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     compileOptions {

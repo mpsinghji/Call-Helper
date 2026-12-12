@@ -6,7 +6,9 @@ import android.content.pm.PackageManager
 import android.telephony.TelephonyManager
 import com.callhandler.service.audio.VoipAnnouncementService
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -93,5 +95,19 @@ class CallSessionGuardTest {
         // Next call reusing the same notification key clears pre-start cancellation
         VoipAnnouncementService.announce(context, "WhatsApp voice call from Bob", sessionId = 43L, notificationKey = notifKey)
         assertFalse(VoipAnnouncementService.isPreStartCancelled(43L, notifKey))
+    }
+
+    @Test
+    fun screenedNumberCache_returnsWithinTtlAndConsumesOnce() {
+        CallSessionGuard.recordScreenedNumber("+919876543210", nowMs = 1000L)
+        val first = CallSessionGuard.consumeRecentScreenedNumber(maxAgeMs = 10_000L, nowMs = 2000L)
+        assertEquals("+919876543210", first)
+
+        // Second consume returns null
+        assertNull(CallSessionGuard.consumeRecentScreenedNumber(maxAgeMs = 10_000L, nowMs = 2100L))
+
+        // Expired entry returns null
+        CallSessionGuard.recordScreenedNumber("+911111111111", nowMs = 1000L)
+        assertNull(CallSessionGuard.consumeRecentScreenedNumber(maxAgeMs = 10_000L, nowMs = 15_000L))
     }
 }

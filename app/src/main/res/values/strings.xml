@@ -32,6 +32,8 @@
     <string name="pref_speech_rate_title">Speech rate</string>
     <string name="pref_announcement_volume_title">Announcement volume</string>
     <string name="pref_announcement_volume_summary" formatted="false">0% = off, 100% = maximum volume</string>
+    <string name="pref_keep_call_volume_title">Use announcement volume for calls</string>
+    <string name="pref_keep_call_volume_summary">Keep the announcement volume level after answering a Bluetooth call</string>
 
     <string name="pref_cat_voip">VoIP calls</string>
     <string name="pref_voip_announcement_title">Announce VoIP calls</string>
@@ -44,6 +46,9 @@
     <string name="badge_granted">Granted</string>
     <string name="badge_required">Required</string>
     <string name="badge_optional">Optional</string>
+    <string name="badge_active">Active</string>
+    <string name="badge_off">Off</string>
+    <string name="badge_restricted">Optimize</string>
     <string name="perm_core_title">Core Runtime Permissions</string>
     <string name="perm_core_desc">Phone state, microphone, contacts, call log, notifications, and Bluetooth connection.</string>
     <string name="perm_notification_title">Notification Access</string>
@@ -56,6 +61,16 @@
     <string name="btn_grant_permissions">Grant permissions</string>
     <string name="btn_notification_access">Open notification access</string>
     <string name="btn_overlay_permission">Allow display overlay</string>
+    <string name="perm_readiness_header">Optional &amp; System Readiness</string>
+    <string name="perm_a11y_title">Caller Identification Accessibility</string>
+    <string name="perm_a11y_desc">Reads Truecaller popups for unknown callers when not in your contacts.</string>
+    <string name="btn_a11y_settings">Open accessibility settings</string>
+    <string name="perm_battery_title">Unrestricted Background Battery</string>
+    <string name="perm_battery_desc">Prevents OEM battery savers (OriginOS / MIUI / OneUI) from delaying incoming call announcements.</string>
+    <string name="btn_battery_settings">Open battery settings</string>
+    <string name="perm_screening_title">Instant Caller-ID Role</string>
+    <string name="perm_screening_desc">Delivers incoming numbers immediately before ringtone starts without waiting for call logs (Android 10+).</string>
+    <string name="btn_screening_role">Enable instant caller-ID</string>
 
     <!-- Tools Tab UI -->
     <string name="tools_title">Tools &amp; Diagnostics</string>

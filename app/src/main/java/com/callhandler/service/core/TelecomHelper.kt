@@ -1,6 +1,7 @@
 package com.callhandler.service.core
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioManager
@@ -45,7 +46,11 @@ class TelecomHelper(private val context: Context) {
         }
     }
 
-    /** Silences the current ringer. Only affects the current call. */
+    /**
+     * Silences the current ringer when permitted; on non-system apps MODIFY_PHONE_STATE
+     * is unavailable on Android 10+, so failures are absorbed and handled via AudioRouter.
+     */
+    @SuppressLint("MissingPermission")
     fun silenceRinger() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             runCatching { telecomManager?.silenceRinger() }

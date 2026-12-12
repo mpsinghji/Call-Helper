@@ -37,6 +37,7 @@ class SettingsManagerTest {
     @Test
     fun testKeyConstants() {
         assertEquals("pref_check_updates_enabled", SettingsManager.KEY_CHECK_UPDATES)
+        assertEquals("pref_keep_call_volume_enabled", SettingsManager.KEY_KEEP_CALL_VOLUME)
         assertEquals("pref_voice_commands_enabled", SettingsManager.KEY_VOICE_COMMANDS)
         assertEquals("pref_announcement_enabled", SettingsManager.KEY_ANNOUNCEMENT)
         assertEquals("pref_spam_announcement_policy", SettingsManager.KEY_SPAM_POLICY)
@@ -63,5 +64,12 @@ class SettingsManagerTest {
         verify(mockPrefs).edit()
         verify(mockEditor).putBoolean(SettingsManager.KEY_CHECK_UPDATES, false)
         verify(mockEditor).apply()
+    }
+
+    @Test
+    fun testKeepCallVolumeEnabled_respectsPreference() {
+        `when`(mockPrefs.getBoolean(eq(SettingsManager.KEY_KEEP_CALL_VOLUME), eq(true))).thenReturn(false)
+        val settings = SettingsManager(mockContext)
+        assertFalse(settings.keepCallVolumeEnabled)
     }
 }

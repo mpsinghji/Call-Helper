@@ -1,9 +1,11 @@
 package com.callhandler.service.core
 
+import android.Manifest
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
@@ -11,6 +13,9 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.telephony.PhoneStateListener
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
 import android.util.Log
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -19,7 +24,9 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.callhandler.service.App
 import com.callhandler.service.R
 import com.callhandler.service.audio.AnnouncementManager
@@ -41,10 +48,9 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import android.content.Context
-import android.telephony.PhoneStateListener
-import android.telephony.TelephonyManager
 import com.callhandler.service.debug.CallDebugTracker
 import com.callhandler.service.debug.DebugLogStore
+import com.callhandler.service.debug.LogRedactor
 
 /**
  * Foreground orchestrator for one incoming-call session.
@@ -81,6 +87,7 @@ class CallHandlerService : Service() {
 
     @Suppress("DEPRECATION")
     private var phoneStateListener: PhoneStateListener? = null
+    private var telephonyCallback: Any? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -152,11 +159,21 @@ class CallHandlerService : Service() {
                 val tcNumber = intent.getStringExtra(EXTRA_CALLER_NUMBER)
                 val spamStatusStr = intent.getStringExtra(EXTRA_SPAM_STATUS)
                 val spamStatus = spamStatusStr?.let { runCatching { SpamStatus.valueOf(it) }.getOrNull() } ?: SpamStatus.UNKNOWN
-                Log.d(TAG, "ACTION_TRUECALLER_UPDATE: name=$name, number=$tcNumber, spam=$spamStatus")
+                Log.d(
+                    TAG,
+                    "ACTION_TRUECALLER_UPDATE: name=${LogRedactor.maskName(name)}, number=${LogRedactor.maskPhone(tcNumber)}, spam=$spamStatus"
+                )
                 if (name != null) identityManager.onTruecallerName(name, spamStatus, tcNumber)
             }
         }
         return START_NOT_STICKY
+    }
+
+    fun deliverTruecallerUpdate(name: String, spamStatus: SpamStatus, number: String?) {
+        if (name.isBlank()) return
+        mainHandler.post {
+            identityManager.onTruecallerName(name, spamStatus, number)
+        }
     }
 
     fun isCurrentlyRinging(): Boolean = stateMachine.isRinging
@@ -196,18 +213,22 @@ class CallHandlerService : Service() {
             }
             return
         }
-        Log.d(TAG, "onRinging: source=$source, numberPresent=${!number.isNullOrBlank()}")
-        CallDebugTracker.onCallDetected(number, source)
+        val screenedNumber = if (number.isNullOrBlank()) CallSessionGuard.consumeRecentScreenedNumber() else null
+        val effectiveNumber = number?.takeIf { it.isNotBlank() } ?: screenedNumber
+        val effectiveSource = if (number.isNullOrBlank() && screenedNumber != null) "CALL_SCREENING" else source
+
+        Log.d(TAG, "onRinging: source=$effectiveSource, numberPresent=${!effectiveNumber.isNullOrBlank()}")
+        CallDebugTracker.onCallDetected(effectiveNumber, effectiveSource)
         currentSessionId = CallDebugTracker.activeSession.value?.id ?: 0L
 
-        if (!number.isNullOrBlank()) {
+        if (!effectiveNumber.isNullOrBlank()) {
             scope.launch(Dispatchers.IO) {
-                identityManager.onIncomingNumber(number, source)
+                identityManager.onIncomingNumber(effectiveNumber, effectiveSource)
             }
         }
 
         if (stateMachine.isRinging) {
-            Log.d(TAG, "Already in RINGING state. Duplicate event from $source merged.")
+            Log.d(TAG, "Already in RINGING state. Duplicate event from $effectiveSource merged.")
             return
         }
         if (!stateMachine.transitionTo(CallState.RINGING)) return
@@ -244,7 +265,7 @@ class CallHandlerService : Service() {
                     if (updated.displayName != null &&
                         updated.displayName != currentIdentity.displayName
                     ) {
-                        Log.i(TAG, "Identity update: ${updated.displayName} (${updated.source})")
+                        Log.i(TAG, "Identity update: ${LogRedactor.maskName(updated.displayName)} (${updated.source})")
                         currentIdentity = updated
                     }
                 }
@@ -252,8 +273,8 @@ class CallHandlerService : Service() {
 
             // Resolve identity (contacts first, then wait for Truecaller)
             currentIdentity = identityManager.resolveIdentity(
-                number = number,
-                source = source,
+                number = effectiveNumber,
+                source = effectiveSource,
                 waitMs = TRUECALLER_WAIT_MS
             )
 
@@ -273,11 +294,11 @@ class CallHandlerService : Service() {
                 announceViaBluetooth(currentIdentity)
             }
 
-            // Start voice commands AFTER announcement completes
+            // Start or resume voice commands after announcement completes
             if (settings.voiceCommandsEnabled && stateMachine.isRinging) {
-                Log.d(TAG, "Voice commands: STARTING (after announcement)")
+                Log.d(TAG, "Voice commands: STARTING/RESUMING (after announcement)")
                 debugTextView?.text = "🎤 Listening..."
-                voiceCommands.startContinuous()
+                voiceCommands.startOrResume(viaBluetooth = audioRouter.isBluetoothAudioConnected())
             }
         }
     }
@@ -329,7 +350,7 @@ class CallHandlerService : Service() {
         if (isSpam) {
             when (settings.spamAnnouncementPolicy) {
                 com.callhandler.service.settings.SpamAnnouncementPolicy.BLOCK -> {
-                    Log.w(TAG, "Spam call announcement blocked by policy for '$name' (${identity.spamStatus})")
+                    Log.w(TAG, "Spam call announcement blocked by policy for '${LogRedactor.maskName(name)}' (${identity.spamStatus})")
                     CallDebugTracker.onAnnouncementBlocked("SPAM POLICY")
                     return
                 }
@@ -347,7 +368,7 @@ class CallHandlerService : Service() {
             }
         }
 
-        Log.i(TAG, "Announcing via Bluetooth [session=$sessionId]: '$name' (spam=${identity.spamStatus})")
+        Log.i(TAG, "Announcing via Bluetooth [session=$sessionId]: '${LogRedactor.maskName(name)}' (spam=${identity.spamStatus})")
         CallDebugTracker.onAnnouncementPrepared(
             name = name,
             text = text,
@@ -355,16 +376,9 @@ class CallHandlerService : Service() {
         )
 
         debugTextView?.text = "🔊 Announcing..."
+        val keepCallVol = settings.keepCallVolumeEnabled
+        val volPct = settings.announcementVolumePct
         try {
-            // Set MODE_IN_COMMUNICATION + slider-proportional volume + audio focus
-            val shouldPlay = audioRouter.prepareForAnnouncement(
-                settings.announcementVolumePct
-            )
-            if (!shouldPlay) {
-                Log.d(TAG, "Announcement volume is 0% — skipping TTS")
-                return
-            }
-
             var repeatCount = 0
             val maxRepeats = if (repeatEnabled) MAX_ANNOUNCEMENT_REPEATS else 1
 
@@ -378,19 +392,34 @@ class CallHandlerService : Service() {
                     break
                 }
 
+                if (settings.voiceCommandsEnabled) {
+                    voiceCommands.pause()
+                }
+                debugTextView?.text = "🔊 Announcing..."
+                val shouldPlay = audioRouter.prepareForAnnouncement(volPct, keepCallVolume = keepCallVol)
+                if (!shouldPlay) {
+                    Log.d(TAG, "Announcement skipped (volume=0% or already in call)")
+                    break
+                }
+
                 announcer.announce(text, sessionId) {
                     !stateMachine.isRinging || announcer.isSessionCancelled(sessionId)
                 }
 
                 repeatCount++
 
-                // Before next repeat segment: check again and delay
+                // Before next repeat segment: check again and allow voice commands during gap
                 if (repeatCount < maxRepeats && repeatEnabled) {
                     if (!stateMachine.isRinging ||
                         announcer.isSessionCancelled(sessionId) ||
                         !currentCoroutineContext().isActive
                     ) {
                         break
+                    }
+                    audioRouter.finishAnnouncement(preserveSystemAudioMode = !stateMachine.isRinging)
+                    if (settings.voiceCommandsEnabled && stateMachine.isRinging) {
+                        debugTextView?.text = "🎤 Listening..."
+                        voiceCommands.startOrResume(viaBluetooth = true)
                     }
                     delay(REPEAT_INTERVAL_MS)
                 }
@@ -433,7 +462,7 @@ class CallHandlerService : Service() {
         telecom.answerCall()
         scope.launch {
             delay(ANSWER_FALLBACK_MS)
-            if (stateMachine.isRinging) {
+            if (stateMachine.isRinging && CallSessionGuard.isSystemPhoneRinging(this@CallHandlerService)) {
                 Log.w(TAG, "Still ringing — using headset-hook fallback")
                 telecom.answerViaHeadsetHook()
             }
@@ -454,18 +483,16 @@ class CallHandlerService : Service() {
         CallSessionGuard.onTerminalCallState()
         CallDebugTracker.recordActiveCallState()
 
-        // Hold VOICE_CALL volume through Android's SCO re-initialization.
-        // Android recreates the BT HFP link for the real call at a variable,
-        // OEM-dependent time and applies its own volume (~50%). Fixed delays
-        // lose the race; the hold re-applies the slider value reactively
-        // (mode/poll) until the OS stops interfering, then self-stops.
-        // Detached Handler-based so it survives stopSession() right below.
+        // Hold VOICE_CALL volume through Android's SCO re-initialization when enabled.
         val volumePct = settings.announcementVolumePct
-        if (volumePct > 0 && audioRouter.isBluetoothAudioConnected()) {
+        if (settings.keepCallVolumeEnabled && volumePct > 0 && audioRouter.isBluetoothAudioConnected()) {
             audioRouter.startCallVolumeHold(volumePct)
         } else {
-            Log.d(TAG, "Post-answer volume hold: skipped " +
-                "(pct=$volumePct, bt=${audioRouter.isBluetoothAudioConnected()})")
+            Log.d(
+                TAG,
+                "Post-answer volume hold: skipped " +
+                    "(keep=${settings.keepCallVolumeEnabled}, pct=$volumePct, bt=${audioRouter.isBluetoothAudioConnected()})"
+            )
         }
 
         val shouldEnableSpeaker = speakerRequested
@@ -722,18 +749,71 @@ class CallHandlerService : Service() {
     // ------------------------------------------ PhoneStateListener (parallel number source)
 
     /**
-     * Registers an in-process PhoneStateListener as a parallel number source.
-     * This listener receives call state changes (including the phone number on
-     * API < 31) directly from the TelephonyRegistry, which may deliver the
-     * number even when the PHONE_STATE broadcast omits it.
+     * Registers an in-process telephony state listener:
+     * - API 31+ (Android 12+): [TelephonyCallback.CallStateListener]
+     * - API 26–30: legacy [PhoneStateListener] (also delivers phone number)
      */
-    @Suppress("DEPRECATION")
     private fun registerPhoneStateListener() {
         val telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
         if (telephonyManager == null) {
-            Log.w(TAG, "TelephonyManager not available - PhoneStateListener not registered")
+            Log.w(TAG, "TelephonyManager not available - state listener not registered")
             return
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE)
+                == PackageManager.PERMISSION_GRANTED
+            ) {
+                registerModernTelephonyCallback(telephonyManager)
+            } else {
+                Log.w(TAG, "READ_PHONE_STATE not granted - TelephonyCallback not registered")
+            }
+            return
+        }
+        registerLegacyPhoneStateListener(telephonyManager)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun registerModernTelephonyCallback(telephonyManager: TelephonyManager) {
+        val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+            private var initialCallbackIgnored = false
+
+            override fun onCallStateChanged(state: Int) {
+                when (state) {
+                    TelephonyManager.CALL_STATE_RINGING -> {
+                        initialCallbackIgnored = true
+                        onRinging(null, "TELEPHONY_CALLBACK")
+                    }
+                    TelephonyManager.CALL_STATE_OFFHOOK -> {
+                        initialCallbackIgnored = true
+                        Log.d(TAG, "TelephonyCallback: OFFHOOK")
+                        CallSessionGuard.onTerminalCallState()
+                        CallDebugTracker.recordActiveCallState()
+                        onCallAnswered()
+                    }
+                    TelephonyManager.CALL_STATE_IDLE -> {
+                        if (!initialCallbackIgnored) {
+                            initialCallbackIgnored = true
+                            return
+                        }
+                        Log.d(TAG, "TelephonyCallback: IDLE")
+                        CallSessionGuard.onTerminalCallState()
+                        onCallEnded()
+                    }
+                }
+            }
+        }
+        telephonyCallback = callback
+        runCatching {
+            telephonyManager.registerTelephonyCallback(mainExecutor, callback)
+            Log.d(TAG, "TelephonyCallback registered")
+        }.onFailure {
+            telephonyCallback = null
+            Log.w(TAG, "TelephonyCallback registration failed: ${it.message}")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun registerLegacyPhoneStateListener(telephonyManager: TelephonyManager) {
         val listener = object : PhoneStateListener() {
             private var initialCallbackIgnored = false
 
@@ -776,8 +856,15 @@ class CallHandlerService : Service() {
 
     @Suppress("DEPRECATION")
     private fun unregisterPhoneStateListener() {
+        val telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (telephonyCallback as? TelephonyCallback)?.let { cb ->
+                runCatching { telephonyManager?.unregisterTelephonyCallback(cb) }
+                Log.d(TAG, "TelephonyCallback unregistered")
+            }
+            telephonyCallback = null
+        }
         phoneStateListener?.let { listener ->
-            val telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
             telephonyManager?.listen(listener, PhoneStateListener.LISTEN_NONE)
             Log.d(TAG, "PhoneStateListener unregistered")
         }

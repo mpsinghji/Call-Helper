@@ -30,12 +30,16 @@ enum class VoiceCommand {
             "accept call", "and sir", "and ser", "and sar", "sun set"
         )
         private val ANSWER_WORDS = setOf(
-            "answer", "accept", "pickup", "yes", "yeah", "yep", "okay", "ok", "hello",
+            "answer", "accept", "pickup",
             // Phonetic & partial ASR variations
             "ansar", "anser", "ansa", "ansir", "answered", "answering", "answera",
             "ancer", "ensor", "ansel", "anserr", "anther", "uncer",
-            "sunset", "unsaid", "onset", "unset", "anset", "unser", "hansa",
-            "answ", "ans"
+            "sunset", "unsaid", "onset", "unset", "anset", "unser", "hansa"
+        )
+        // Conversational interjections accepted ONLY in final ASR results, not partials,
+        // to avoid answering calls on ambient speech ("hello", "ok", "yes").
+        private val ANSWER_FINAL_ONLY_WORDS = setOf(
+            "yes", "yeah", "yep", "okay", "ok", "hello", "answ", "ans"
         )
 
         // --- REJECT keywords & aliases ---
@@ -66,9 +70,10 @@ enum class VoiceCommand {
          * 3. Check individual whole words against alias sets
          * 4. Conservative Levenshtein fuzzy match (distance <= 1 on words >= 5 chars)
          *
-         * Never uses broad substring rules like contains("re").
+         * When [isPartial] is true, ambiguous conversational words ("yes", "ok", "hello", etc.)
+         * are ignored to prevent accidental call answers on mid-utterance partial speech.
          */
-        fun fromPhrase(raw: String): VoiceCommand? {
+        fun fromPhrase(raw: String, isPartial: Boolean = false): VoiceCommand? {
             val phrase = normalize(raw)
             if (phrase.isEmpty()) return null
 
@@ -82,7 +87,7 @@ enum class VoiceCommand {
             }
 
             // 2. ANSWER check (phrases + words + fuzzy)
-            if (matchesAnswer(phrase, words)) {
+            if (matchesAnswer(phrase, words, isPartial)) {
                 Log.d(TAG, "Matched ANSWER from: '$raw'")
                 return ANSWER
             }
@@ -116,9 +121,10 @@ enum class VoiceCommand {
             return words.any { isFuzzyMatch(it, "speaker") || isFuzzyMatch(it, "loudspeaker") }
         }
 
-        private fun matchesAnswer(phrase: String, words: List<String>): Boolean {
+        private fun matchesAnswer(phrase: String, words: List<String>, isPartial: Boolean): Boolean {
             if (ANSWER_PHRASES.any { containsWholePhrase(phrase, it) }) return true
             if (words.any { it in ANSWER_WORDS }) return true
+            if (!isPartial && words.any { it in ANSWER_FINAL_ONLY_WORDS }) return true
             return words.any { isFuzzyMatch(it, "answer") || isFuzzyMatch(it, "accept") }
         }
 

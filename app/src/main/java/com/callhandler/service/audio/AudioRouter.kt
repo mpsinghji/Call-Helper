@@ -1,8 +1,8 @@
 package com.callhandler.service.audio
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
@@ -55,7 +55,9 @@ class AudioRouter @JvmOverloads constructor(
 
     private var scoConnected = false
     private var savedAudioMode = -1
-    private var savedMusicVolume = -1   // STREAM_MUSIC is temporarily boosted for TTS, then restored
+    private var savedMusicVolume = -1       // STREAM_MUSIC is temporarily boosted for TTS, then restored
+    private var savedVoiceCallVolume = -1   // Restored when keepCallVolume = false
+    private var savedRingVolume = -1        // Restored after VoiceCommand.SILENT ends
     private var audioFocusRequest: AudioFocusRequest? = null
 
     // Call-volume hold (post-answer SCO re-initialization guard)
@@ -85,12 +87,15 @@ class AudioRouter @JvmOverloads constructor(
 
         val viaAudioManager = devices.any {
             it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
         }
         if (viaAudioManager) return true
         return isHeadsetProfileConnected()
     }
 
+    @SuppressLint("WrongConstant")
     private fun isHeadsetProfileConnected(): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT)
@@ -99,10 +104,14 @@ class AudioRouter @JvmOverloads constructor(
 
         val a = bluetoothAdapter ?: return false
         return runCatching {
-            a.getProfileConnectionState(BluetoothProfile.HEADSET) ==
-                    BluetoothHeadset.STATE_CONNECTED ||
-                    a.getProfileConnectionState(BluetoothProfile.A2DP) ==
-                    BluetoothProfile.STATE_CONNECTED
+            val headsetConnected =
+                a.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothProfile.STATE_CONNECTED
+            val a2dpConnected =
+                a.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothProfile.STATE_CONNECTED
+            val leAudioConnected = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                a.getProfileConnectionState(BluetoothProfile.LE_AUDIO) == BluetoothProfile.STATE_CONNECTED
+            } else false
+            headsetConnected || a2dpConnected || leAudioConnected
         }.getOrDefault(false)
     }
 
@@ -125,9 +134,10 @@ class AudioRouter @JvmOverloads constructor(
 
     private fun connectViaCommunicationDevice(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
-        val device = audioManager.availableCommunicationDevices.firstOrNull {
-            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-        } ?: return false
+        val commDevices = audioManager.availableCommunicationDevices
+        val device = commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+            ?: commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+            ?: return false
         Log.d(TAG, "Communication device selected: $device")
         return runCatching { audioManager.setCommunicationDevice(device) }
             .getOrDefault(false)
@@ -211,7 +221,8 @@ class AudioRouter @JvmOverloads constructor(
      *
      * @return `true` if TTS should play, `false` if skipped.
      */
-    fun prepareForAnnouncement(sliderPct: Int): Boolean {
+    @JvmOverloads
+    fun prepareForAnnouncement(sliderPct: Int, keepCallVolume: Boolean = true): Boolean {
         val currentMode = audioManager.mode
         if (currentMode == AudioManager.MODE_IN_CALL) {
             Log.w(TAG, "Already in MODE_IN_CALL — skipping announcement audio takeover")
@@ -245,6 +256,11 @@ class AudioRouter @JvmOverloads constructor(
             return false
         }
 
+        val vcCurrent = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+        if (!keepCallVolume && savedVoiceCallVolume < 0) {
+            savedVoiceCallVolume = vcCurrent
+        }
+
         val musicMax = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         val musicCurrent = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         val musicTarget = Math.round(musicMax * fraction).coerceIn(0, musicMax)
@@ -255,7 +271,7 @@ class AudioRouter @JvmOverloads constructor(
         }
 
         // 5. Set both streams
-        Log.d(TAG, "VOICE_CALL volume -> $vcTarget / $vcMax (slider=$clamped%)")
+        Log.d(TAG, "VOICE_CALL volume -> $vcTarget / $vcMax (slider=$clamped%, keepCallVolume=$keepCallVolume)")
         setStreamSafely(AudioManager.STREAM_VOICE_CALL, vcTarget)
 
         Log.d(TAG, "MUSIC volume -> $musicTarget / $musicMax (was $musicCurrent, slider=$clamped%)")
@@ -272,13 +288,14 @@ class AudioRouter @JvmOverloads constructor(
      *   (e.g. MODE_IN_CALL when the call was answered). Never overwrites MODE_IN_CALL
      *   back to MODE_RINGTONE.
      * - STREAM_MUSIC: restored to pre-announcement value (temporary boost)
-     * - STREAM_VOICE_CALL: intentionally NOT restored (slider volume persists
-     *   into the real phone call)
+     * - STREAM_VOICE_CALL: restored only if [prepareForAnnouncement] was called with
+     *   `keepCallVolume = false`
      * - Audio focus: abandoned
      *
      * Safe to call even if [prepareForAnnouncement] wasn't called.
      * Safe to call repeatedly.
      */
+    @SuppressLint("WrongConstant")
     fun finishAnnouncement(preserveSystemAudioMode: Boolean = false) {
         if (savedAudioMode >= 0) {
             val currentMode = audioManager.mode
@@ -297,6 +314,11 @@ class AudioRouter @JvmOverloads constructor(
             Log.d(TAG, "MUSIC volume -> $savedMusicVolume (restoring to pre-announcement)")
             setStreamSafely(AudioManager.STREAM_MUSIC, savedMusicVolume)
             savedMusicVolume = -1
+        }
+        if (savedVoiceCallVolume >= 0) {
+            Log.d(TAG, "VOICE_CALL volume -> $savedVoiceCallVolume (restoring pre-announcement)")
+            setStreamSafely(AudioManager.STREAM_VOICE_CALL, savedVoiceCallVolume)
+            savedVoiceCallVolume = -1
         }
         abandonAnnouncementFocus()
     }
@@ -329,10 +351,36 @@ class AudioRouter @JvmOverloads constructor(
 
     // -------------------------------------------------------- voice actions
 
-    /** Silence the ringer — same as pressing the power button during a ring. */
+    /**
+     * Silence the ringer for the current call and remember the previous STREAM_RING
+     * volume so [restoreRingVolumeIfSilenced] can restore it when the call ends.
+     */
     fun silenceRinger() {
         runCatching {
+            val current = audioManager.getStreamVolume(AudioManager.STREAM_RING)
+            if (current > 0 && savedRingVolume < 0) {
+                savedRingVolume = current
+            }
             audioManager.setStreamVolume(AudioManager.STREAM_RING, 0, 0)
+        }
+    }
+
+    /**
+     * Restores STREAM_RING volume if it was silenced by [silenceRinger] and is still 0
+     * (has not been manually changed by the user).
+     */
+    fun restoreRingVolumeIfSilenced() {
+        val toRestore = savedRingVolume
+        if (toRestore <= 0) {
+            savedRingVolume = -1
+            return
+        }
+        savedRingVolume = -1
+        runCatching {
+            if (audioManager.getStreamVolume(AudioManager.STREAM_RING) == 0) {
+                Log.d(TAG, "Restoring STREAM_RING volume -> $toRestore after silent call")
+                audioManager.setStreamVolume(AudioManager.STREAM_RING, toRestore, 0)
+            }
         }
     }
 
@@ -384,23 +432,26 @@ class AudioRouter @JvmOverloads constructor(
         volumeHoldLastActivityAt = volumeHoldStartedAt
         Log.i(TAG, "CallVolumeHold: start pct=$clamped target=$target/$maxIdx")
 
-        // Mode observer: OS flips to MODE_IN_CALL when the real call connects.
-        volumeHoldModeListener = AudioManager.OnModeChangedListener { mode ->
-            if (!volumeHoldActive) return@OnModeChangedListener
-            if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION) {
-                refreshVolumeHold("MODE($mode)")
-            } else if (mode == AudioManager.MODE_NORMAL &&
-                SystemClock.uptimeMillis() - volumeHoldStartedAt >= MIN_IDLE_CHECK_MS
-            ) {
-                stopCallVolumeHold()
+        // Mode observer (API 31+): OS flips to MODE_IN_CALL when the real call connects.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val modeListener = AudioManager.OnModeChangedListener { mode ->
+                if (!volumeHoldActive) return@OnModeChangedListener
+                if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION) {
+                    refreshVolumeHold("MODE($mode)")
+                } else if (mode == AudioManager.MODE_NORMAL &&
+                    SystemClock.uptimeMillis() - volumeHoldStartedAt >= MIN_IDLE_CHECK_MS
+                ) {
+                    stopCallVolumeHold()
+                }
             }
+            volumeHoldModeListener = modeListener
+            runCatching {
+                audioManager.addOnModeChangedListener(
+                    Executor { r -> volumeHoldHandler.post(r) },
+                    modeListener
+                )
+            }.onFailure { e -> Log.w(TAG, "CallVolumeHold: mode listener failed: ${e.message}") }
         }
-        runCatching {
-            audioManager.addOnModeChangedListener(
-                Executor { r -> volumeHoldHandler.post(r) },
-                volumeHoldModeListener!!
-            )
-        }.onFailure { e -> Log.w(TAG, "CallVolumeHold: mode listener failed: ${e.message}") }
 
         // Poller: catches OS clamps and the user's volume keys once in call mode.
         val poller = object : Runnable {
@@ -463,7 +514,9 @@ class AudioRouter @JvmOverloads constructor(
         volumeHoldPoller?.let { volumeHoldHandler.removeCallbacks(it) }
         volumeHoldPoller = null
         volumeHoldModeListener?.let { listener ->
-            runCatching { audioManager.removeOnModeChangedListener(listener) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching { audioManager.removeOnModeChangedListener(listener) }
+            }
             volumeHoldModeListener = null
         }
         volumeHoldTarget = -1
@@ -474,6 +527,7 @@ class AudioRouter @JvmOverloads constructor(
     fun cleanupAudio(preserveSystemAudioMode: Boolean = false) {
         finishAnnouncement(preserveSystemAudioMode)
         disconnectBluetoothAudio(preserveActiveCallSco = preserveSystemAudioMode)
+        restoreRingVolumeIfSilenced()
     }
 
     private fun setStreamSafely(stream: Int, volume: Int) {

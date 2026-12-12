@@ -124,4 +124,48 @@ class AudioRouterInstantAnswerTest {
         // Never touch stream volume while still in MODE_RINGTONE
         verify(am, never()).setStreamVolume(eq(AudioManager.STREAM_VOICE_CALL), anyInt(), anyInt())
     }
+
+    @Test
+    fun silenceRinger_savesAndRestoresRingVolumeOnCleanup() {
+        val am = mock(AudioManager::class.java)
+        `when`(am.getStreamVolume(AudioManager.STREAM_RING)).thenReturn(5, 0)
+        val router = createRouter(am)
+
+        router.silenceRinger()
+        verify(am).setStreamVolume(AudioManager.STREAM_RING, 0, 0)
+
+        router.cleanupAudio(preserveSystemAudioMode = true)
+        verify(am).setStreamVolume(AudioManager.STREAM_RING, 5, 0)
+    }
+
+    @Test
+    fun silenceRinger_doesNotOverrideIfUserManuallyRaisedVolume() {
+        val am = mock(AudioManager::class.java)
+        // Was 5 when silenced; user manually raised to 3 before call ended
+        `when`(am.getStreamVolume(AudioManager.STREAM_RING)).thenReturn(5, 3)
+        val router = createRouter(am)
+
+        router.silenceRinger()
+        router.restoreRingVolumeIfSilenced()
+
+        verify(am, never()).setStreamVolume(eq(AudioManager.STREAM_RING), eq(5), anyInt())
+    }
+
+    @Test
+    fun prepareForAnnouncement_withKeepCallVolumeFalse_restoresVoiceCallVolume() {
+        val am = mock(AudioManager::class.java)
+        `when`(am.mode).thenReturn(AudioManager.MODE_RINGTONE, AudioManager.MODE_IN_COMMUNICATION)
+        `when`(am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)).thenReturn(10)
+        `when`(am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)).thenReturn(3)
+        `when`(am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)).thenReturn(15)
+        `when`(am.getStreamVolume(AudioManager.STREAM_MUSIC)).thenReturn(4)
+
+        val router = createRouter(am)
+        assertTrue(router.prepareForAnnouncement(100, keepCallVolume = false))
+        verify(am).setStreamVolume(AudioManager.STREAM_VOICE_CALL, 10, 0)
+
+        router.finishAnnouncement(preserveSystemAudioMode = true)
+        verify(am).setStreamVolume(AudioManager.STREAM_VOICE_CALL, 3, 0)
+        verify(am).setStreamVolume(AudioManager.STREAM_MUSIC, 4, 0)
+    }
 }
