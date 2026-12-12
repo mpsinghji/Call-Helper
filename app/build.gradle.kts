@@ -20,8 +20,8 @@ android {
         applicationId = "com.callhandler.service"
         minSdk = 26
         targetSdk = 34
-        versionCode = 13
-        versionName = "1.4.6"
+        versionCode = 14
+        versionName = "1.4.7"
     }
 
     signingConfigs {
